@@ -14,11 +14,18 @@ jobs:
     name: Validate (analyzer, fmt, validate, test, tflint, trivy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          terraform_version: "~> 1.9"
+          persist-credentials: false
+
+      # A fixed Terraform, not the newest: HashiCorp's December 2026 bulletin (HCSEC-2026-64) asks
+      # that Terraform and providers are not upgraded automatically until it says otherwise. Move it
+      # on by hand once that is lifted. terraform.tf's required_version is the oldest a caller may
+      # use, which CI does not test.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
 
       - name: PSScriptAnalyzer
         shell: pwsh
@@ -55,10 +62,15 @@ jobs:
             ( cd "${d%/}" && tflint --init && tflint --recursive )
           done
 
+      # The trivyignores input is avoided on purpose: trivy-action concatenates the listed files
+      # into an extension-less temp file, and trivy decides the ignore-file format by extension,
+      # so a YAML waiver file silently stops matching. The TRIVY_IGNOREFILE env var hands trivy
+      # the file directly, extension intact. Trivy hard-fails when the file is missing, so the
+      # repo always carries at least the stub .trivyignore.yaml.
       - name: Trivy config scan (report CRITICAL to LOW, non-blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_IGNOREFILE: .trivyignore.yaml
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: .
@@ -66,9 +78,9 @@ jobs:
           exit-code: "0"
 
       - name: Trivy config gate (fail on HIGH or CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_IGNOREFILE: .trivyignore.yaml
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: .
@@ -93,10 +105,12 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Plan and apply the example stacks
-        uses: libre-devops/terraform-azure@v1
+        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
         with:
           terraform-code-location: examples
           terraform-stack-to-run-json: '["minimal","complete"]'
@@ -107,7 +121,7 @@ jobs:
           arm-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           firewall-storage-account-name: ${{ secrets.TFSTATE_STORAGE_ACCOUNT }}
           firewall-storage-resource-group: ${{ secrets.TFSTATE_RESOURCE_GROUP }}
-          terraform-init-extra-args-json: '["-reconfigure","-upgrade","-backend-config=resource_group_name=${{ secrets.TFSTATE_RESOURCE_GROUP }}","-backend-config=storage_account_name=${{ secrets.TFSTATE_STORAGE_ACCOUNT }}","-backend-config=container_name=${{ secrets.TFSTATE_BLOB_CONTAINER }}"]'
+          terraform-init-extra-args-json: '["-reconfigure","-backend-config=resource_group_name=${{ secrets.TFSTATE_RESOURCE_GROUP }}","-backend-config=storage_account_name=${{ secrets.TFSTATE_STORAGE_ACCOUNT }}","-backend-config=container_name=${{ secrets.TFSTATE_BLOB_CONTAINER }}"]'
 
   self-test-deploy:
     name: Self-test 2 - deploy and verify the functions
@@ -117,10 +131,12 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Azure login (fresh OIDC)
-        uses: azure/login@v2
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -186,10 +202,12 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Plan-destroy and destroy the example stacks
-        uses: libre-devops/terraform-azure@v1
+        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
         with:
           terraform-code-location: examples
           terraform-stack-to-run-json: '["minimal","complete"]'
@@ -201,4 +219,4 @@ jobs:
           arm-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           firewall-storage-account-name: ${{ secrets.TFSTATE_STORAGE_ACCOUNT }}
           firewall-storage-resource-group: ${{ secrets.TFSTATE_RESOURCE_GROUP }}
-          terraform-init-extra-args-json: '["-reconfigure","-upgrade","-backend-config=resource_group_name=${{ secrets.TFSTATE_RESOURCE_GROUP }}","-backend-config=storage_account_name=${{ secrets.TFSTATE_STORAGE_ACCOUNT }}","-backend-config=container_name=${{ secrets.TFSTATE_BLOB_CONTAINER }}"]'
+          terraform-init-extra-args-json: '["-reconfigure","-backend-config=resource_group_name=${{ secrets.TFSTATE_RESOURCE_GROUP }}","-backend-config=storage_account_name=${{ secrets.TFSTATE_STORAGE_ACCOUNT }}","-backend-config=container_name=${{ secrets.TFSTATE_BLOB_CONTAINER }}"]'

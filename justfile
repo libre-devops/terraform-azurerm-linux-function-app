@@ -45,7 +45,7 @@ validate:
     foreach ($path in @('.', 'examples/minimal', 'examples/complete')) {
         Write-Host "== $path =="
         Invoke-LdoTerraformFmtCheck -CodePath $path
-        terraform -chdir=$path init -backend=false -input=false | Out-Null
+        terraform "-chdir=$path" init -backend=false -input=false | Out-Null
         Invoke-LdoTerraformValidate -CodePath $path
         Invoke-LdoTfLint -CodePath $path
         Invoke-LdoTrivy -CodePath $path

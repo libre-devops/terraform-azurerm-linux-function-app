@@ -414,3 +414,44 @@ run "rejects_cors_wildcard_with_credentials" {
 
   expect_failures = [var.function_apps]
 }
+
+# azurerm 5 accepts only VS2022 for remote_debugging_version; the module names the replacement
+# before the provider's own error, and VS2022 still reaches the app.
+run "rejects_retired_remote_debugging_version" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        site_config = {
+          application_stack        = { python_version = "3.12" }
+          remote_debugging_enabled = true
+          remote_debugging_version = "VS2019"
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+run "remote_debugging_vs2022_reaches_app" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-dbg-ldo-uks-tst-01" = {
+        site_config = {
+          application_stack        = { python_version = "3.12" }
+          remote_debugging_enabled = true
+          remote_debugging_version = "VS2022"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_linux_function_app.this["func-dbg-ldo-uks-tst-01"].site_config[0].remote_debugging_version == "VS2022"
+    error_message = "remote_debugging_version VS2022 should reach the function app."
+  }
+}

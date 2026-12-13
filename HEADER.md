@@ -30,7 +30,7 @@ fast to get going, secure by default, flexible when it matters.
 ```hcl
 module "linux_function_app" {
   source  = "libre-devops/linux-function-app/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-dev-001"]
   location          = "uksouth"
@@ -90,6 +90,22 @@ the legacy builtin logging off. Every default has an explicit override.
   docker), auth_settings and auth_settings_v2 in full, backup, connection strings, sticky
   settings, storage mounts, IP restrictions with headers, and VNet integration
   (`virtual_network_subnet_id`, `vnet_route_all_enabled`, storage network rules).
+
+## Upgrading from 4.x
+
+Version 5 of this module requires azurerm `>= 5.0.0, < 6.0.0`. No input is renamed or removed, so a
+4.x call works unchanged unless it set one of the values azurerm 5 no longer accepts.
+
+azurerm 5 dropped `VS2017` and `VS2019` from the function app's `remote_debugging_version`, leaving
+`VS2022`. The module now rejects the two old values with a message naming `VS2022`, ahead of the
+provider's own error. On the storage account, azurerm 5 changed the default of
+`allow_nested_items_to_be_public` to `false` and dropped TLS 1.0 and 1.1; the module already set
+`false` and `TLS1_2`, so nothing changes.
+
+azurerm 5 also registers no resource providers by default. The module's resources need
+`Microsoft.Web`, `Microsoft.Storage`, `Microsoft.ManagedIdentity` and `Microsoft.Authorization` (for
+the role assignments); list them in the provider's `resource_providers_to_register`, as the examples
+do.
 
 ## Examples
 
