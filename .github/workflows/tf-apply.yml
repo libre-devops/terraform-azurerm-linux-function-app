@@ -24,7 +24,7 @@ jobs:
         id: terraform-build
         uses: libre-devops/azure-terraform-gh-action@0ec76bad7355df99caa09c191efe593fcd8151ef # v1
         with:
-          terraform-path: "examples/standard"
+          terraform-path: "examples/complete"
           terraform-workspace-name: "dev"
           terraform-backend-storage-rg-name: ${{ secrets.SpokeSaRgName }}
           terraform-backend-storage-account-name: ${{ secrets.SpokeSaName }}
