@@ -116,3 +116,22 @@ do.
 
 Slots are a deliberate non-goal for now (`azurerm_linux_function_app_slot` is its own resource
 and can compose with this module's outputs).
+
+## Security scan exceptions
+
+This module is scanned with [Trivy](https://github.com/aquasecurity/trivy); HIGH and CRITICAL
+findings fail the build. Any waiver is a deliberate, reviewed decision, never a way to quiet a
+finding that should be fixed. Waivers live in [`.trivyignore.yaml`](./.trivyignore.yaml) (the
+machine-applied source of truth, passed to Trivy with `--ignorefile`) and are mirrored in the table
+below so the reason is auditable.
+
+| Trivy ID | Resource | Finding | Justification |
+|----------|----------|---------|---------------|
+| AVD-AZU-0012 | module-created storage accounts | Storage network rules do not deny by default | The module's created storage accounts carry no network rules by default, deliberately: the host and deployment service reach app storage from platform ranges, so IP allow-listing the app's published outbound IPs is not a reliable lockdown (verified live on the sibling flex module). The working lockdown is VNet integration plus service endpoints or private endpoints, which is caller topology and expressible through the per-app storage_network_rules input. |
+| AVD-AZU-0060 | module-created storage accounts | Storage not encrypted with customer-managed keys | Customer-managed keys are a deliberate non-goal for function deployment package storage; platform-managed keys plus the module's default infrastructure encryption (double encryption) are the accepted posture. |
+| AVD-AZU-0057 | module-created storage accounts | Legacy storage analytics logging not configured | Classic Storage Analytics logging is superseded by diagnostic settings, which belong to the caller's observability topology (the diagnostic-settings module) rather than inside this module. |
+
+To add an exception: add an entry to `.trivyignore.yaml` (`id`, optional `paths` to scope it, and a
+`statement` recording why), then add a matching row here. Where the finding is out of this module's
+scope, point the justification at the Libre DevOps module that does address it (for example the
+private-endpoint module). Both the file and this table are reviewed in the pull request.
