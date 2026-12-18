@@ -135,7 +135,7 @@ module "linux_function_app" {
 
       site_config = {
         always_on         = true
-        application_stack = { node_version = "20" }
+        application_stack = { node_version = "24" }
       }
 
       tags = { Component = "worker" }

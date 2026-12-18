@@ -7,37 +7,63 @@ variable "function_apps" {
     every default has an explicit override.
 
     PLAN: exactly one of service_plan_key (a plan from service_plans), service_plan_id (bring
-    your own), or neither (dedicated Y1 consumption plan created).
+    your own), or neither (dedicated Y1 consumption plan created). Y1 stays the default because
+    it is the cheapest, but Microsoft retires Linux Consumption on 30 September 2028 and adds no
+    new language versions to it (.NET 10, Node.js 24, Python 3.13 and PowerShell 7.6 need
+    another plan): put new apps on the flex-consumption-function-app module.
 
     STORAGE, three shapes: created (default), bring-your-own account via storage_account_id
-    (the module can still grant roles because it has the scope), or the
-    storage_key_vault_secret_id escape hatch (the caller owns everything; Key Vault holds the
-    connection string). storage_shared_access_key_enabled defaults FALSE (keyless): the host
-    authenticates with the identity via storage_uses_managed_identity plus the
-    AzureWebJobsStorage__clientId setting. CONTENT SHARE TRAP: Consumption (Y1) and Elastic
-    Premium plans want an Azure Files content share, and Files has no AAD data plane for it, so
-    keyless apps on those plans must set content_share_force_disabled = true and deploy with
-    WEBSITE_RUN_FROM_PACKAGE (a check enforces this); dedicated plans (B/S/P) have no content
-    share need. Set storage_shared_access_key_enabled = true for the keys-on opt-out.
+    (the module can still grant roles because it has the scope; keys-on also needs
+    storage_account_access_key), or the storage_key_vault_secret_id escape hatch (the caller
+    owns everything; Key Vault holds the connection string). storage_shared_access_key_enabled
+    defaults FALSE (keyless): the host authenticates with the identity via
+    storage_uses_managed_identity plus the AzureWebJobsStorage__credential and
+    AzureWebJobsStorage__clientId settings, so a keyless app needs an identity (a validation
+    enforces this). Set storage_shared_access_key_enabled = true for the keys-on opt-out. The
+    created account is named st plus the flattened app key; a key too long for the
+    24-character limit is trimmed in the middle so its trailing instance number survives, and
+    two apps landing on one name fail the plan (set storage_account_name to pin a name).
+
+    CONTENT SHARE: Elastic Premium plans keep app content on an Azure Files share, which has no
+    identity-based access, and the provider never sends the content share settings for a
+    keyless app. A keyless app on Elastic Premium therefore runs without the share: deploy it
+    from an external package URL (WEBSITE_RUN_FROM_PACKAGE set to a blob URL its identity can
+    read), and expect scale-out to be more limited. content_share_force_disabled only changes
+    anything for keys-on apps. Dedicated plans (B/S/P) have no content share.
 
     IDENTITY: the module creates a user-assigned identity per app by default
     (create_user_assigned_identity), attached as "SystemAssigned, UserAssigned" so both kinds
     are live. Pass identity to bring your own of any type (the module then grants nothing on
-    storage: the identity owner does). Set create_user_assigned_identity = false with no
-    identity block for an identity-less app (needs keys-on storage or the Key Vault shape).
+    storage and wires no host storage identity settings: the identity owner does). Set
+    create_user_assigned_identity = false with no identity block for an identity-less app (needs
+    keys-on storage or the Key Vault shape).
 
     SECURE DEFAULTS overriding the provider's: https_only true,
     ftp_publish_basic_authentication_enabled false, webdeploy_publish_basic_authentication_enabled
     false, builtin_logging_enabled false (App Insights supersedes the legacy dashboard).
-    NOTE: zip_deploy_file relies on the basic-auth publishing profile, so using it requires
-    webdeploy_publish_basic_authentication_enabled = true plus WEBSITE_RUN_FROM_PACKAGE or
-    SCM_DO_BUILD_DURING_DEPLOYMENT in app_settings (a validation enforces the pairing); the
-    AAD path (az functionapp deployment source config-zip after apply) works with basic auth
-    off and is what this repo's CI demonstrates.
 
-    APP INSIGHTS: pass app_insights_connection_string to wire the app setting; with an
-    app_insights_id and a module-created identity the AAD ingestion auth string and Monitoring
-    Metrics Publisher grant are wired too.
+    DEPLOY: dedicated and Elastic Premium plans have a deployment (Kudu/SCM) site, so the Entra
+    ID push after apply (az functionapp deployment source config-zip) works with basic auth off
+    and is what this repo's CI demonstrates on a B1 plan. Linux Consumption (the Y1 default) has
+    no deployment site, and config-zip there uploads the package with the key-based
+    AzureWebJobsStorage connection string, which a keyless app does not have, so the CLI refuses
+    it: deploy a keyless Y1 app from an external package URL (WEBSITE_RUN_FROM_PACKAGE set to a
+    blob URL its identity can read). zip_deploy_file relies on the basic-auth publishing
+    profile, so using it requires webdeploy_publish_basic_authentication_enabled = true plus
+    WEBSITE_RUN_FROM_PACKAGE or SCM_DO_BUILD_DURING_DEPLOYMENT in app_settings (a validation
+    enforces the pairing).
+
+    APP INSIGHTS: pass app_insights_connection_string and the module puts it in
+    site_config.application_insights_connection_string (the provider reads an
+    APPLICATIONINSIGHTS_CONNECTION_STRING app setting back into site_config, so as an app
+    setting it differed on every plan; one passed in app_settings, in any case, is moved there
+    too). For Entra ID ingestion set grant_app_insights_metrics_publisher = true with
+    app_insights_id: the module grants Monitoring Metrics Publisher to its identity and sets the
+    APPLICATIONINSIGHTS_AUTHENTICATION_STRING setting. If that role is granted outside the
+    module, set app_insights_metrics_publisher_granted = true instead. Without either, the auth
+    string is not set, because ingestion without the role is refused with 403.
+
+    APP SETTINGS: a setting of your own replaces the module's of the same name in any case.
   DESC
   type = map(object({
     service_plan_key = optional(string)
@@ -73,9 +99,11 @@ variable "function_apps" {
     # Observability. The grant flag exists because the AI id is usually a same-plan module
     # output (unknown until apply), and for_each keys must stay plan-known: set it alongside
     # app_insights_id to grant Monitoring Metrics Publisher to the module-created identity.
-    app_insights_connection_string       = optional(string)
-    app_insights_id                      = optional(string)
-    grant_app_insights_metrics_publisher = optional(bool, false)
+    # app_insights_metrics_publisher_granted says that grant was made outside the module.
+    app_insights_connection_string         = optional(string)
+    app_insights_id                        = optional(string)
+    grant_app_insights_metrics_publisher   = optional(bool, false)
+    app_insights_metrics_publisher_granted = optional(bool, false)
 
     # Functions runtime and behaviour.
     functions_extension_version = optional(string, "~4")
@@ -95,9 +123,10 @@ variable "function_apps" {
     webdeploy_publish_basic_authentication_enabled = optional(bool, false)
     enabled                                        = optional(bool, true)
 
-    # Deployment. zip_deploy_file works on normal plans but requires the basic-auth publishing
-    # profile plus WEBSITE_RUN_FROM_PACKAGE or SCM_DO_BUILD_DURING_DEPLOYMENT; the AAD push
-    # (az functionapp deployment source config-zip) needs neither and is the documented default.
+    # Deployment. zip_deploy_file needs a plan with a deployment site (dedicated or Elastic
+    # Premium, not Linux Consumption) plus the basic-auth publishing profile and
+    # WEBSITE_RUN_FROM_PACKAGE or SCM_DO_BUILD_DURING_DEPLOYMENT; the Entra ID push (az
+    # functionapp deployment source config-zip) on those plans needs neither.
     zip_deploy_file = optional(string)
 
     # Settings.
@@ -373,6 +402,11 @@ variable "function_apps" {
   }
 
   validation {
+    condition     = alltrue([for a in values(var.function_apps) : a.service_plan_key == null || contains(keys(var.service_plans), coalesce(a.service_plan_key, "-"))])
+    error_message = "service_plan_key must reference a key in service_plans."
+  }
+
+  validation {
     condition = alltrue([
       for a in values(var.function_apps) :
       length([for v in [a.storage_account_id, a.storage_key_vault_secret_id] : v if v != null]) <= 1 && (a.storage_account_id == null && a.storage_key_vault_secret_id == null ? true : !a.create_storage_account)
@@ -399,6 +433,22 @@ variable "function_apps" {
   validation {
     condition = alltrue([
       for a in values(var.function_apps) :
+      a.storage_account_id == null || !a.storage_shared_access_key_enabled || a.storage_account_access_key != null
+    ])
+    error_message = "Bring-your-own storage (storage_account_id) with storage_shared_access_key_enabled = true needs storage_account_access_key: the module cannot read a key from an account it does not manage. Pass the key, or leave keys off for identity auth."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.function_apps) :
+      a.storage_shared_access_key_enabled || a.create_user_assigned_identity || a.identity != null || !(a.create_storage_account || a.storage_account_id != null)
+    ])
+    error_message = "Keyless host storage (storage_shared_access_key_enabled = false, the default) authenticates with an identity, and this app has none: keep create_user_assigned_identity = true, pass an identity block, or set storage_shared_access_key_enabled = true."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.function_apps) :
       a.zip_deploy_file == null || (
         a.webdeploy_publish_basic_authentication_enabled &&
         (contains(keys(a.app_settings), "WEBSITE_RUN_FROM_PACKAGE") || contains(keys(a.app_settings), "SCM_DO_BUILD_DURING_DEPLOYMENT"))
@@ -413,8 +463,18 @@ variable "function_apps" {
   }
 
   validation {
-    condition     = alltrue([for a in values(var.function_apps) : !a.grant_app_insights_metrics_publisher || a.create_user_assigned_identity])
-    error_message = "grant_app_insights_metrics_publisher needs the module-created identity (create_user_assigned_identity = true); with your own identity, grant Monitoring Metrics Publisher yourself."
+    condition     = alltrue([for a in values(var.function_apps) : !(a.grant_app_insights_metrics_publisher || a.app_insights_metrics_publisher_granted) || a.create_user_assigned_identity])
+    error_message = "grant_app_insights_metrics_publisher and app_insights_metrics_publisher_granted need the module-created identity (create_user_assigned_identity = true); with your own identity, grant Monitoring Metrics Publisher and set APPLICATIONINSIGHTS_AUTHENTICATION_STRING in app_settings yourself."
+  }
+
+  validation {
+    condition     = alltrue([for a in values(var.function_apps) : !a.grant_app_insights_metrics_publisher || a.app_insights_id != null])
+    error_message = "grant_app_insights_metrics_publisher = true needs app_insights_id: the Monitoring Metrics Publisher grant is scoped to that Application Insights resource."
+  }
+
+  validation {
+    condition     = alltrue([for a in values(var.function_apps) : a.client_certificate_mode == null ? true : contains(["Required", "Optional", "OptionalInteractiveUser"], a.client_certificate_mode)])
+    error_message = "client_certificate_mode must be Required, Optional, or OptionalInteractiveUser."
   }
 
   validation {
@@ -442,15 +502,21 @@ variable "location" {
 variable "resource_group_id" {
   description = "Id of the resource group the apps live in; the module parses the name from it."
   type        = string
+
+  validation {
+    condition     = can(regex("(?i)^/subscriptions/[^/]+/resourceGroups/[^/]+$", var.resource_group_id))
+    error_message = "resource_group_id must be a resource group id (/subscriptions/<sub>/resourceGroups/<name>)."
+  }
 }
 
 variable "service_plans" {
   description = <<-DESC
     App service plans keyed by name, shareable by multiple apps via service_plan_key. sku_name
-    defaults to Y1 (Linux consumption); anything the platform supports is accepted (B1/S1/P1v3
-    dedicated, EP1-EP3 elastic premium, and so on). app_service_environment_id places the plan
-    on an App Service Environment. Apps that reference no plan get their own dedicated Y1 plan
-    automatically.
+    defaults to Y1 (Linux consumption, retiring on 30 September 2028 with no new language
+    versions; use the flex-consumption-function-app module for new serverless apps); anything
+    the platform supports is accepted (B1/S1/P1v3 dedicated, EP1-EP3 elastic premium, and so
+    on). app_service_environment_id places the plan on an App Service Environment. Apps that
+    reference no plan get their own dedicated Y1 plan automatically.
   DESC
   type = map(object({
     os_type                      = optional(string, "Linux")

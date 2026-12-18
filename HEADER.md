@@ -47,21 +47,37 @@ module "linux_function_app" {
 That single entry gets a dedicated Y1 consumption plan, a keyless storage account (shared keys
 disabled, TLS 1.2 floor, infrastructure encryption), a user-assigned identity granted the
 documented role set BEFORE the app exists, identity-based host storage
-(`storage_uses_managed_identity` plus the `AzureWebJobsStorage__clientId` hint), and secure
-defaults the provider does not give you: `https_only`, FTP and WebDeploy basic auth OFF, and
-the legacy builtin logging off. Every default has an explicit override.
+(`storage_uses_managed_identity` plus the `AzureWebJobsStorage__credential` and
+`AzureWebJobsStorage__clientId` settings), and secure defaults the provider does not give you:
+`https_only`, FTP and WebDeploy basic auth OFF, and the legacy builtin logging off. Every default
+has an explicit override.
+
+> **Linux Consumption is retiring.** Microsoft retires hosting on Linux in a Consumption plan on
+> 30 September 2028, and the plan gets no new features or language versions (Python 3.12,
+> Node.js 22, PowerShell 7.4 and Java 21 are the last; .NET 10 and later need another plan). Y1
+> stays this module's default because it is the cheapest way to run an app today, but put new
+> serverless apps on
+> [`terraform-azurerm-flex-consumption-function-app`](https://github.com/libre-devops/terraform-azurerm-flex-consumption-function-app)
+> and plan a move for existing ones (see Microsoft's
+> [migration guide](https://learn.microsoft.com/azure/azure-functions/migration/migrate-plan-consumption-to-flex)).
 
 - **Plans as a map.** Multiple apps share a plan via `service_plan_key`, `service_plan_id`
   brings your own, `app_service_environment_id` places a plan on an ASE, and an app that
   references no plan gets its own Y1 automatically.
 - **Storage in three shapes.** Created (default), bring-your-own by id (grants intact, name
-  parsed from the id), or `storage_key_vault_secret_id` where Key Vault holds the connection
-  string and the caller owns everything. Keys-on is a first-class opt-out
-  (`storage_shared_access_key_enabled = true`).
-- **The content share trap, guarded.** Elastic Premium plans want an Azure Files content share
-  and Files has no AAD data plane for it, so keyless apps on EP plans must set
-  `content_share_force_disabled = true` (and deploy run-from-package) or flip keys on; a check
-  enforces this for module-managed plans. Dedicated plans have no content share need.
+  parsed from the id; keys-on needs `storage_account_access_key`), or
+  `storage_key_vault_secret_id` where Key Vault holds the connection string and the caller owns
+  everything. Keys-on is a first-class opt-out (`storage_shared_access_key_enabled = true`). The
+  created account is `st` plus the flattened app key; a key too long for the 24-character limit
+  is trimmed in the middle so its trailing instance number survives (`-001` and `-002` apps get
+  different accounts), and two apps landing on one name fail the plan.
+- **The content share, explained.** Elastic Premium plans keep app content on an Azure Files
+  share, and Azure Files has no identity-based access, so it needs storage keys. The provider
+  never sends the content share settings for a keyless app, so a keyless EP app runs without
+  the share: Microsoft documents an external package URL deploy for that shape
+  (`WEBSITE_RUN_FROM_PACKAGE` set to a blob URL the app's identity can read), and scale-out can
+  be more limited. `content_share_force_disabled` only changes anything for keys-on apps.
+  Dedicated plans have no content share.
 - **Identity in every shape.** The default attaches both kinds with a module-created UAI
   (system-assigned plus deploy-during-create is a bootstrap deadlock); bring your own of any
   type; or none at all (keys-on apps).
@@ -73,23 +89,63 @@ the legacy builtin logging off. Every default has an explicit override.
     unlike the flex module where it is broken). The staged CI proves the config-zip path end to
     end on the complete example's B1 app: apply, push the vendored package with a fresh login,
     curl the endpoint as the real gate, destroy.
-  - **Consumption (Y1)** apps have NO Kudu/SCM site, so config-zip is refused ("The Azure CLI
-    does not support this deployment path"); the only supported method is run-from-package with
-    an external package URL (`WEBSITE_RUN_FROM_PACKAGE` set to a package SAS URL, keyless via a
-    user-delegation SAS or keys-on via an account SAS). The minimal example runs on Y1 to show
-    the cheap one-liner default, and CI proves it provisions; deploy it with the run-from-package
-    method.
-  - `zip_deploy_file` relies on the basic-auth publishing profile this module disables by
-    default, so opting into it also requires `webdeploy_publish_basic_authentication_enabled = true`
-    plus `WEBSITE_RUN_FROM_PACKAGE` or `SCM_DO_BUILD_DURING_DEPLOYMENT` (a validation enforces
-    the pairing). The AAD push after apply needs none of that.
-- **Application Insights, AAD-ingestion ready.** Pass the connection string and the AI id and
-  the module wires the app setting, the AAD ingestion auth string, and the Monitoring Metrics
-  Publisher grant (gated on a plan-known flag).
+  - **Linux Consumption (Y1)** apps have no Kudu/SCM site. Microsoft's ZIP deploy on Linux
+    Consumption stores the package as a blob and points `WEBSITE_RUN_FROM_PACKAGE` at it, and
+    `az functionapp deployment source config-zip` does that upload with the key-based
+    `AzureWebJobsStorage` connection string. A keyless app has no such setting, so the CLI
+    refuses it ("The Azure CLI does not support this deployment path"). Deploy a keyless Y1 app
+    from an external package URL (`WEBSITE_RUN_FROM_PACKAGE` set to a blob URL the app's
+    identity can read, with `WEBSITE_RUN_FROM_PACKAGE_BLOB_MI_RESOURCE_ID` naming a user-assigned
+    identity, or a SAS URL), and sync triggers after each change. The minimal example runs on
+    Y1 to show the cheap one-liner default, and CI proves it provisions.
+  - `zip_deploy_file` needs a deployment site (not Linux Consumption) and relies on the
+    basic-auth publishing profile this module disables by default, so opting into it also
+    requires `webdeploy_publish_basic_authentication_enabled = true` plus
+    `WEBSITE_RUN_FROM_PACKAGE` or `SCM_DO_BUILD_DURING_DEPLOYMENT` (a validation enforces the
+    pairing). The Entra ID push after apply needs none of that.
+- **Application Insights, Entra ID ingestion ready.** Pass the connection string and the module
+  puts it in `site_config` (as an app setting the provider read it back into `site_config` and
+  it differed on every plan). Add `app_insights_id` and `grant_app_insights_metrics_publisher`
+  and the module grants Monitoring Metrics Publisher to its identity and sets the Entra ID
+  ingestion auth string; set `app_insights_metrics_publisher_granted` instead when that role is
+  granted elsewhere. Without the role the auth string is left out, because Application Insights
+  refuses Entra ID ingestion without it (403).
 - **The full provider surface.** site_config including application_stack (all runtimes plus
   docker), auth_settings and auth_settings_v2 in full, backup, connection strings, sticky
   settings, storage mounts, IP restrictions with headers, and VNet integration
   (`virtual_network_subnet_id`, `vnet_route_all_enabled`, storage network rules).
+
+## Upgrading from 5.x
+
+These changes follow 5.0.0. Check them against your calls before you upgrade.
+
+- **Storage account names for long app keys.** The derived name used to be the first 24
+  characters of `st` plus the flattened key, which dropped the instance number, so
+  `func-orders-api-ldo-uks-prd-001` and `-002` both became `stfuncordersapildouksprd`. Names
+  that fit are unchanged. A key whose derived name ran past 24 characters now keeps its
+  trailing digits (`stfuncordersapildouks001`), which renames and therefore REPLACES that
+  storage account (and its role assignments). To keep the existing account, pin the old name
+  with `storage_account_name`.
+- **Entra ID ingestion needs the grant.** `APPLICATIONINSIGHTS_AUTHENTICATION_STRING` is now set
+  only with `grant_app_insights_metrics_publisher = true` (which now also requires
+  `app_insights_id`) or `app_insights_metrics_publisher_granted = true`. Apps that had the auth
+  string without the role were having their telemetry refused; they now send with the
+  connection string alone.
+- **The connection string moves to `site_config`.** `APPLICATIONINSIGHTS_CONNECTION_STRING` is
+  no longer an app setting, which ends the change shown on every plan. A setting of that name in
+  `app_settings` is moved to `site_config` too.
+- **`AzureWebJobsStorage__credential = managedidentity`** is added next to
+  `AzureWebJobsStorage__clientId` for the module identity, as Microsoft documents. An app
+  settings change restarts the app.
+- **App settings of your own win in any case.** A setting whose name matches one the module
+  sets, in any case, now replaces the module's (it used to need the exact case).
+- **New plan-time errors** for calls that used to fail at apply or build a broken app: keyless
+  storage with no identity, bring-your-own storage with keys on and no
+  `storage_account_access_key`, `grant_app_insights_metrics_publisher` without
+  `app_insights_id`, an unknown `service_plan_key`, a bad `client_certificate_mode` or
+  `resource_group_id`, and two apps on one storage account name.
+- **The Elastic Premium content share check is gone.** It asked keyless EP apps for
+  `content_share_force_disabled = true`, which the provider ignores for keyless apps.
 
 ## Upgrading from 4.x
 
@@ -111,8 +167,8 @@ do.
 
 - [`examples/minimal`](./examples/minimal) - the one-entry call above, applied and verified in CI.
 - [`examples/complete`](./examples/complete) - a shared B1 plan hosting a keyless FastAPI API
-  (App Insights with AAD ingestion, always_on, health checks, CORS, TLS 1.3) next to a keys-on
-  node worker with a system-assigned identity.
+  (App Insights with Entra ID ingestion, always_on, health checks, CORS, TLS 1.3) next to a
+  keys-on Node.js 24 worker with a system-assigned identity.
 
 Slots are a deliberate non-goal for now (`azurerm_linux_function_app_slot` is its own resource
 and can compose with this module's outputs).

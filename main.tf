@@ -10,11 +10,18 @@ locals {
 
   storage_create_apps = { for k, a in var.function_apps : k => a if a.create_storage_account }
 
-  # st<flattened app key>, trimmed to the 24-char storage limit.
+  # st<flattened app key>. A name that fits the 24-character limit is used as it is. A longer one
+  # is trimmed in the middle, keeping the trailing instance number (up to 8 digits), so -001 and
+  # -002 apps do not derive the same name. storage_account_name pins any name you like.
+  storage_name_bases = { for k, a in local.storage_create_apps : k => "st${replace(replace(lower(k), "-", ""), "_", "")}" }
+
   storage_account_names = {
     for k, a in local.storage_create_apps : k => coalesce(
       a.storage_account_name,
-      substr("st${replace(replace(lower(k), "-", ""), "_", "")}", 0, 24),
+      length(local.storage_name_bases[k]) <= 24 ? local.storage_name_bases[k] : join("", [
+        substr(local.storage_name_bases[k], 0, 24 - length(regex("[0-9]{0,8}$", local.storage_name_bases[k]))),
+        regex("[0-9]{0,8}$", local.storage_name_bases[k]),
+      ]),
     )
   }
 
@@ -75,30 +82,50 @@ locals {
   ]...)
 
   # Keyless with the module UAI needs the client id hint so the host picks the right identity
-  # (the provider's storage_uses_managed_identity alone defaults to the system identity). With a
-  # brought identity the caller owns this setting, same as they own the role grants.
+  # (the provider's storage_uses_managed_identity alone defaults to the system identity), and
+  # Microsoft documents __clientId as paired with __credential = managedidentity. With a brought
+  # identity the caller owns these settings, same as they own the role grants.
   host_storage_settings = {
     for k, a in var.function_apps : k => (
       a.wire_host_storage_settings && local.storage_uses_mi[k] == true && a.create_user_assigned_identity ? {
-        AzureWebJobsStorage__clientId = azurerm_user_assigned_identity.this[k].client_id
+        AzureWebJobsStorage__credential = "managedidentity"
+        AzureWebJobsStorage__clientId   = azurerm_user_assigned_identity.this[k].client_id
       } : {}
     )
   }
 
+  # The App Insights connection string goes in site_config, never in app_settings: the provider
+  # reads an APPLICATIONINSIGHTS_CONNECTION_STRING app setting back into site_config, so as an app
+  # setting it differed on every plan. A caller's app setting of that name (in any case) is lifted
+  # out of app_settings into site_config for the same reason, and wins as app settings do; then
+  # site_config.application_insights_connection_string; then app_insights_connection_string.
+  app_insights_connection_strings = {
+    for k, a in var.function_apps : k => try(coalesce(concat(
+      [for s, v in a.app_settings : v if lower(s) == "applicationinsights_connection_string"],
+      [a.site_config.application_insights_connection_string, a.app_insights_connection_string],
+    )...), null)
+  }
+
+  # Entra ID ingestion needs Monitoring Metrics Publisher on the App Insights resource, or every
+  # upload is refused with 403. The auth string is only set when the module makes that grant, or
+  # when the caller says they made it (app_insights_metrics_publisher_granted).
   app_insights_settings = {
-    for k, a in var.function_apps : k => merge(
-      a.app_insights_connection_string != null ? { APPLICATIONINSIGHTS_CONNECTION_STRING = a.app_insights_connection_string } : {},
-      a.app_insights_connection_string != null && a.create_user_assigned_identity ? {
+    for k, a in var.function_apps : k => (
+      local.app_insights_connection_strings[k] != null && a.create_user_assigned_identity && (a.grant_app_insights_metrics_publisher || a.app_insights_metrics_publisher_granted) ? {
         APPLICATIONINSIGHTS_AUTHENTICATION_STRING = "ClientId=${azurerm_user_assigned_identity.this[k].client_id};Authorization=AAD"
-      } : {},
+      } : {}
     )
   }
 
+  # A caller's setting replaces the module's of the same name in any case, as the provider matches
+  # names without regard to case: with both, which one Azure got would be down to map order.
   effective_app_settings = {
     for k, a in var.function_apps : k => merge(
-      local.host_storage_settings[k],
-      local.app_insights_settings[k],
-      a.app_settings,
+      {
+        for s, v in merge(local.host_storage_settings[k], local.app_insights_settings[k]) : s => v
+        if !contains([for c in keys(a.app_settings) : lower(c)], lower(s))
+      },
+      { for s, v in a.app_settings : s => v if lower(s) != "applicationinsights_connection_string" },
     )
   }
 
@@ -121,7 +148,9 @@ resource "azurerm_service_plan" "this" {
   zone_balancing_enabled       = each.value.zone_balancing_enabled
 }
 
-# Dedicated Y1 consumption plans for apps that reference no plan: one call, one running app.
+# Dedicated Y1 consumption plans for apps that reference no plan: one call, one running app. Y1
+# is the cheapest default, but Linux Consumption retires on 30 September 2028 and gets no new
+# language versions; new serverless apps belong on the flex-consumption-function-app module.
 resource "azurerm_service_plan" "auto" {
   for_each = local.auto_plan_apps
 
@@ -174,6 +203,14 @@ resource "azurerm_storage_account" "this" {
       virtual_network_subnet_ids = network_rules.value.virtual_network_subnet_ids
     }
   }
+
+  lifecycle {
+    # Storage account names are global, so two apps in one call must not land on the same one.
+    precondition {
+      condition     = length([for k, n in local.storage_account_names : k if n == local.storage_account_names[each.key]]) == 1
+      error_message = "The storage account name ${local.storage_account_names[each.key]} would be used by more than one app (${join(", ", [for k, n in local.storage_account_names : k if n == local.storage_account_names[each.key]])}): set storage_account_name on all but one of them."
+    }
+  }
 }
 
 # The documented identity role set, granted BEFORE the app exists so the host works first try.
@@ -185,7 +222,8 @@ resource "azurerm_role_assignment" "storage" {
   principal_id         = azurerm_user_assigned_identity.this[each.value.app].principal_id
 }
 
-# AAD ingestion for Application Insights when the module owns the identity and knows the AI scope.
+# Entra ID ingestion for Application Insights when the module owns the identity and knows the AI
+# scope (a validation makes app_insights_id required with the flag).
 resource "azurerm_role_assignment" "app_insights" {
   # Gated on the plan-known flag, never on the id itself: the id is usually a same-plan module
   # output, and unknown values in for_each keys fail the plan.
@@ -235,9 +273,10 @@ resource "azurerm_linux_function_app" "this" {
 
   app_settings = local.effective_app_settings[each.key]
 
-  # Works on normal plans (unlike flex) but relies on the basic-auth publishing profile plus
-  # WEBSITE_RUN_FROM_PACKAGE or SCM_DO_BUILD_DURING_DEPLOYMENT (a validation enforces the
-  # pairing); the AAD push after apply needs none of that and is the documented default path.
+  # Needs a plan with a deployment (Kudu/SCM) site: dedicated and Elastic Premium, not Linux
+  # Consumption. Relies on the basic-auth publishing profile plus WEBSITE_RUN_FROM_PACKAGE or
+  # SCM_DO_BUILD_DURING_DEPLOYMENT (a validation enforces the pairing); the Entra ID push after
+  # apply (config-zip) needs none of that and is the documented path on those plans.
   zip_deploy_file = each.value.zip_deploy_file
 
   dynamic "identity" {
@@ -305,7 +344,7 @@ resource "azurerm_linux_function_app" "this" {
     api_management_api_id                         = each.value.site_config.api_management_api_id
     app_command_line                              = each.value.site_config.app_command_line
     app_scale_limit                               = each.value.site_config.app_scale_limit
-    application_insights_connection_string        = each.value.site_config.application_insights_connection_string
+    application_insights_connection_string        = local.app_insights_connection_strings[each.key]
     application_insights_key                      = each.value.site_config.application_insights_key
     container_registry_managed_identity_client_id = each.value.site_config.container_registry_managed_identity_client_id
     container_registry_use_managed_identity       = each.value.site_config.container_registry_use_managed_identity
