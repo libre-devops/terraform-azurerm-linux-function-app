@@ -115,9 +115,9 @@ has an explicit override.
   settings, storage mounts, IP restrictions with headers, and VNet integration
   (`virtual_network_subnet_id`, `vnet_route_all_enabled`, storage network rules).
 
-## Upgrading from 5.x
+## Upgrading from 5.0.0 to 5.1.0
 
-These changes follow 5.0.0. Check them against your calls before you upgrade.
+5.1.0 changes some defaults and adds validations. Check these against your calls before you upgrade.
 
 - **Storage account names for long app keys.** The derived name used to be the first 24
   characters of `st` plus the flattened key, which dropped the instance number, so
