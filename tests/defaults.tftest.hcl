@@ -248,13 +248,14 @@ run "keys_on_opt_out" {
   }
 }
 
-# An identity-less app: keys-on with no identity block at all.
+# An identity-less app: keys-on, identity None and no module-created identity.
 run "no_identity_at_all" {
   command = apply
 
   variables {
     function_apps = {
       "func-noid-ldo-uks-tst-01" = {
+        identity                          = { type = "None" }
         storage_shared_access_key_enabled = true
         create_user_assigned_identity     = false
         site_config                       = { application_stack = { python_version = "3.12" } }
@@ -535,21 +536,6 @@ run "rejects_two_storage_shapes" {
   expect_failures = [var.function_apps]
 }
 
-run "rejects_identity_with_create_uai" {
-  command = plan
-
-  variables {
-    function_apps = {
-      "func-bad-ldo-uks-tst-01" = {
-        identity    = { type = "SystemAssigned" }
-        site_config = { application_stack = { python_version = "3.12" } }
-      }
-    }
-  }
-
-  expect_failures = [var.function_apps]
-}
-
 # The provider never sends content share settings for a keyless app, so a keyless app on an
 # Elastic Premium plan needs no content_share_force_disabled flag.
 run "keyless_elastic_premium_needs_no_flag" {
@@ -595,6 +581,7 @@ run "rejects_keyless_without_identity" {
     function_apps = {
       "func-bad-ldo-uks-tst-01" = {
         create_user_assigned_identity = false
+        identity                      = { type = "None" }
         site_config                   = { application_stack = { python_version = "3.12" } }
       }
     }
@@ -724,4 +711,181 @@ run "remote_debugging_vs2022_reaches_app" {
     condition     = azurerm_linux_function_app.this["func-dbg-ldo-uks-tst-01"].site_config[0].remote_debugging_version == "VS2022"
     error_message = "remote_debugging_version VS2022 should reach the function app."
   }
+}
+
+# Keyless storage with the app's default system-assigned identity and no module-created identity:
+# the module grants nothing for it, so it warns.
+run "flags_system_assigned_without_module_identity" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-sys-ldo-uks-tst-01" = {
+        create_user_assigned_identity = false
+        site_config                   = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  expect_failures = [check.byo_identity_needs_caller_grants]
+}
+
+# The created storage account gets a system-assigned identity when storage_account_identity is unset.
+run "storage_account_identity_default" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-st-ldo-uks-tst-01" = {
+        site_config = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_storage_account.this["func-st-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
+    error_message = "The created storage account should get a system-assigned identity by default."
+  }
+}
+
+# storage_account_identity = { type = "None" } leaves the created account without an identity block.
+run "storage_account_identity_none" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-st-ldo-uks-tst-01" = {
+        storage_account_identity = { type = "None" }
+        site_config              = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(azurerm_storage_account.this["func-st-ldo-uks-tst-01"].identity) == 0
+    error_message = "storage_account_identity None should omit the account's identity block."
+  }
+}
+
+run "rejects_storage_account_user_assigned_identity_without_ids" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-st-ldo-uks-tst-01" = {
+        storage_account_identity = { type = "UserAssigned" }
+        site_config              = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+# storage_account_identity only applies to the account the module creates.
+run "rejects_storage_account_identity_without_created_account" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-st-ldo-uks-tst-01" = {
+        create_storage_account   = false
+        storage_account_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-shared/providers/Microsoft.Storage/storageAccounts/stshared"
+        storage_account_identity = { type = "None" }
+        site_config              = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+# Without the module-created identity, an unset identity still means SystemAssigned.
+run "system_assigned_without_module_identity" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-sys-ldo-uks-tst-01" = {
+        create_user_assigned_identity     = false
+        storage_shared_access_key_enabled = true
+        site_config                       = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_linux_function_app.this["func-sys-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
+    error_message = "An unset identity should mean SystemAssigned."
+  }
+}
+
+# identity = { type = "None" } drops the system-assigned identity; the module-created one stays.
+run "identity_none_keeps_module_identity" {
+  command = apply
+
+  variables {
+    function_apps = {
+      "func-none-ldo-uks-tst-01" = {
+        identity    = { type = "None" }
+        site_config = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_linux_function_app.this["func-none-ldo-uks-tst-01"].identity[0].type == "UserAssigned" && length(azurerm_linux_function_app.this["func-none-ldo-uks-tst-01"].identity[0].identity_ids) == 1
+    error_message = "identity None with the module-created identity should leave UserAssigned with that one id."
+  }
+}
+
+# A caller identity and the module-created identity combine.
+run "identity_combines_with_module_identity" {
+  command = apply
+
+  variables {
+    function_apps = {
+      "func-both-ldo-uks-tst-01" = {
+        identity    = { type = "UserAssigned", identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-caller"] }
+        site_config = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_linux_function_app.this["func-both-ldo-uks-tst-01"].identity[0].type == "UserAssigned" && length(azurerm_linux_function_app.this["func-both-ldo-uks-tst-01"].identity[0].identity_ids) == 2
+    error_message = "The caller's user-assigned identity and the module-created one should both be attached."
+  }
+}
+
+# A UserAssigned identity without identity_ids is refused at plan time.
+run "rejects_user_assigned_identity_without_ids" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        identity    = { type = "UserAssigned" }
+        site_config = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+# identity_ids with a SystemAssigned identity is refused too.
+run "rejects_identity_ids_with_system_assigned" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        identity    = { type = "SystemAssigned", identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-caller"] }
+        site_config = { application_stack = { python_version = "3.12" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
 }

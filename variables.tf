@@ -31,12 +31,16 @@ variable "function_apps" {
     read), and expect scale-out to be more limited. content_share_force_disabled only changes
     anything for keys-on apps. Dedicated plans (B/S/P) have no content share.
 
-    IDENTITY: the module creates a user-assigned identity per app by default
-    (create_user_assigned_identity), attached as "SystemAssigned, UserAssigned" so both kinds
-    are live. Pass identity to bring your own of any type (the module then grants nothing on
-    storage and wires no host storage identity settings: the identity owner does). Set
-    create_user_assigned_identity = false with no identity block for an identity-less app (needs
-    keys-on storage or the Key Vault shape).
+    IDENTITY: identity is the app's own identity: unset means SystemAssigned, { type = "None" }
+    means none, and UserAssigned or "SystemAssigned, UserAssigned" take identity_ids. The module
+    also creates a user-assigned identity per app by default (create_user_assigned_identity),
+    adds it to the app's identities, grants it the storage role set and points the host storage
+    settings at it, so an app on the defaults has "SystemAssigned, UserAssigned". With
+    create_user_assigned_identity = false the module grants nothing on storage and wires no host
+    storage identity settings: the owner of the app's identity does. An identity-less app sets
+    identity = { type = "None" } and create_user_assigned_identity = false (needs keys-on storage
+    or the Key Vault shape). The created storage account has a system-assigned identity of its
+    own unless storage_account_identity says otherwise ({ type = "None" } for none).
 
     SECURE DEFAULTS overriding the provider's: https_only true,
     ftp_publish_basic_authentication_enabled false, webdeploy_publish_basic_authentication_enabled
@@ -88,8 +92,17 @@ variable "function_apps" {
     wire_host_storage_settings   = optional(bool, true)
     content_share_force_disabled = optional(bool)
 
+    # The created storage account's own identity. Unset means SystemAssigned; type "None" means no
+    # identity.
+    storage_account_identity = optional(object({
+      type         = string
+      identity_ids = optional(list(string))
+    }))
+
     # Identity.
     create_user_assigned_identity = optional(bool, true)
+    # The app's own identity. Unset means SystemAssigned; type "None" means none. The module-created
+    # user-assigned identity (create_user_assigned_identity) is added on top.
     identity = optional(object({
       type         = string
       identity_ids = optional(list(string))
@@ -441,9 +454,33 @@ variable "function_apps" {
   validation {
     condition = alltrue([
       for a in values(var.function_apps) :
-      a.storage_shared_access_key_enabled || a.create_user_assigned_identity || a.identity != null || !(a.create_storage_account || a.storage_account_id != null)
+      a.storage_shared_access_key_enabled || a.create_user_assigned_identity || try(a.identity.type, "SystemAssigned") != "None" || !(a.create_storage_account || a.storage_account_id != null)
     ])
-    error_message = "Keyless host storage (storage_shared_access_key_enabled = false, the default) authenticates with an identity, and this app has none: keep create_user_assigned_identity = true, pass an identity block, or set storage_shared_access_key_enabled = true."
+    error_message = "Keyless host storage (storage_shared_access_key_enabled = false, the default) authenticates with an identity, and this app has none: keep create_user_assigned_identity = true, leave identity unset (SystemAssigned) or pass one, or set storage_shared_access_key_enabled = true."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.function_apps) :
+      a.storage_account_identity == null || contains(["None", "SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], try(a.storage_account_identity.type, ""))
+    ])
+    error_message = "storage_account_identity.type must be None, SystemAssigned, UserAssigned or \"SystemAssigned, UserAssigned\" (leave storage_account_identity unset for SystemAssigned)."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.function_apps) : a.storage_account_identity == null ? true : (
+        strcontains(try(a.storage_account_identity.type, ""), "UserAssigned") ? length(coalesce(try(a.storage_account_identity.identity_ids, null), [])) > 0 : length(coalesce(try(a.storage_account_identity.identity_ids, null), [])) == 0
+      )
+    ])
+    error_message = "storage_account_identity.identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
+  }
+
+  # Only the module-created account takes an identity from here: storage you bring keeps whatever
+  # identity you gave it, so a setting for it would otherwise do nothing without a word.
+  validation {
+    condition     = alltrue([for a in values(var.function_apps) : a.storage_account_identity == null || a.create_storage_account])
+    error_message = "storage_account_identity sets the identity of the module-created storage account: it needs create_storage_account = true. Give storage you bring its identity where you create it."
   }
 
   validation {
@@ -458,8 +495,20 @@ variable "function_apps" {
   }
 
   validation {
-    condition     = alltrue([for a in values(var.function_apps) : a.identity == null || !a.create_user_assigned_identity])
-    error_message = "Set create_user_assigned_identity = false when bringing your own identity block."
+    condition = alltrue([
+      for a in values(var.function_apps) :
+      a.identity == null || contains(["None", "SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], try(a.identity.type, ""))
+    ])
+    error_message = "identity.type must be None, SystemAssigned, UserAssigned or \"SystemAssigned, UserAssigned\" (leave identity unset for SystemAssigned)."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.function_apps) : a.identity == null ? true : (
+        strcontains(try(a.identity.type, ""), "UserAssigned") ? length(coalesce(try(a.identity.identity_ids, null), [])) > 0 : length(coalesce(try(a.identity.identity_ids, null), [])) == 0
+      )
+    ])
+    error_message = "identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
   }
 
   validation {

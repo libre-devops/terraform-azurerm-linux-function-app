@@ -47,6 +47,11 @@ output "storage_account_ids" {
   value       = { for k, s in azurerm_storage_account.this : k => s.id }
 }
 
+output "storage_account_identity_principal_ids" {
+  description = "Map of app name to the principal id of the module-created storage account's system-assigned identity (only apps with create_storage_account; null where it has none: storage_account_identity None or UserAssigned only)."
+  value       = { for k, s in azurerm_storage_account.this : k => try(s.identity[0].principal_id, null) }
+}
+
 output "storage_account_names" {
   description = "Map of app name to the module-created storage account name (only apps with create_storage_account)."
   value       = { for k, s in azurerm_storage_account.this : k => s.name }

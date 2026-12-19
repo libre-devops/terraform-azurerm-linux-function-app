@@ -4,8 +4,9 @@ locals {
   # Apps that reference no plan get their own dedicated Y1 consumption plan.
   auto_plan_apps = { for k, a in var.function_apps : k => a if a.service_plan_key == null && a.service_plan_id == null }
 
-  # One user-assigned identity per app unless the caller opts out or brings their own
-  # (system-assigned plus deploy-during-create is a bootstrap deadlock), or caller-supplied.
+  # One user-assigned identity per app unless the caller opts out: it holds the storage roles
+  # before the app exists, which a system-assigned identity cannot (system-assigned plus
+  # deploy-during-create is a bootstrap deadlock).
   uai_apps = { for k, a in var.function_apps : k => a if a.create_user_assigned_identity }
 
   storage_create_apps = { for k, a in var.function_apps : k => a if a.create_storage_account }
@@ -25,16 +26,27 @@ locals {
     )
   }
 
-  # Null means no identity at all (keys-on or Key Vault shape apps that want none:
-  # create_user_assigned_identity false with no identity block); the resource's identity block
-  # is dynamic on this.
+  # The created storage account's own identity, on the same convention as the app's: unset means
+  # SystemAssigned, storage_account_identity = { type = "None" } means none.
+  storage_identity_blocks = {
+    for k, a in local.storage_create_apps : k => (
+      a.storage_account_identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } :
+      a.storage_account_identity.type == "None" ? null : a.storage_account_identity
+    )
+  }
+
+  # The app's identity: system-assigned unless identity says otherwise, with the module-created
+  # user-assigned identity added when there is one. Null (identity = { type = "None" } and
+  # create_user_assigned_identity = false: keys-on or Key Vault shape apps that want none) means no
+  # identity block at all.
   identity_blocks = {
     for k, a in var.function_apps : k => (
-      a.identity != null ? a.identity :
       a.create_user_assigned_identity ? {
-        type         = "SystemAssigned, UserAssigned"
-        identity_ids = [azurerm_user_assigned_identity.this[k].id]
-      } : null
+        type         = a.identity == null || strcontains(try(a.identity.type, ""), "SystemAssigned") ? "SystemAssigned, UserAssigned" : "UserAssigned"
+        identity_ids = concat(coalesce(try(a.identity.identity_ids, null), []), [azurerm_user_assigned_identity.this[k].id])
+      } :
+      a.identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } :
+      a.identity.type == "None" ? null : a.identity
     )
   }
 
@@ -189,6 +201,15 @@ resource "azurerm_storage_account" "this" {
   allow_nested_items_to_be_public   = false
   infrastructure_encryption_enabled = each.value.storage_infrastructure_encryption_enabled
   shared_access_key_enabled         = each.value.storage_shared_access_key_enabled
+
+  dynamic "identity" {
+    for_each = local.storage_identity_blocks[each.key] == null ? [] : [local.storage_identity_blocks[each.key]]
+
+    content {
+      type         = identity.value.type
+      identity_ids = identity.value.identity_ids
+    }
+  }
 
   # No network rules by default, deliberately: the working lockdown for app storage is VNet
   # integration plus service or private endpoints, which is caller topology; express it here

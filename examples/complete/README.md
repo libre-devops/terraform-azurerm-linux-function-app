@@ -124,14 +124,14 @@ module "linux_function_app" {
       tags = { Component = "api" }
     }
 
-    # The worker: same shared plan, the keys-on opt-out with a system-assigned identity only,
-    # a deliberately different runtime, and an always-off basic-auth surface all the same.
+    # The worker: same shared plan, the keys-on opt-out with a system-assigned identity only
+    # (identity left unset, and no module-created identity), a deliberately different runtime, and
+    # an always-off basic-auth surface all the same.
     (local.wkr_name) = {
       service_plan_key = local.plan_name
 
       storage_shared_access_key_enabled = true
       create_user_assigned_identity     = false
-      identity                          = { type = "SystemAssigned" }
 
       site_config = {
         always_on         = true

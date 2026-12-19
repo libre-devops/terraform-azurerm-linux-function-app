@@ -14,9 +14,8 @@
 
 # Terraform Azure Linux Function App
 
-Terraform module for Azure Linux function apps on normal App Service plans (Consumption Y1,
-Elastic Premium, dedicated B/S/P, and App Service Environments), in the Libre DevOps style:
-fast to get going, secure by default, flexible when it matters.
+Azure Linux function apps on App Service plans (Consumption Y1, Elastic Premium, dedicated B/S/P,
+App Service Environments) with keyless storage, managed identities, and secure defaults.
 
 [![CI](https://github.com/libre-devops/terraform-azurerm-linux-function-app/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-azurerm-linux-function-app/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libre-devops/terraform-azurerm-linux-function-app?sort=semver&label=release)](https://github.com/libre-devops/terraform-azurerm-linux-function-app/releases/latest)
@@ -46,7 +45,8 @@ module "linux_function_app" {
 
 That single entry gets a dedicated Y1 consumption plan, a keyless storage account (shared keys
 disabled, TLS 1.2 floor, infrastructure encryption), a user-assigned identity granted the
-documented role set BEFORE the app exists, identity-based host storage
+documented role set BEFORE the app exists (the app also gets a system-assigned identity, and the
+storage account one of its own), identity-based host storage
 (`storage_uses_managed_identity` plus the `AzureWebJobsStorage__credential` and
 `AzureWebJobsStorage__clientId` settings), and secure defaults the provider does not give you:
 `https_only`, FTP and WebDeploy basic auth OFF, and the legacy builtin logging off. Every default
@@ -78,17 +78,22 @@ has an explicit override.
   (`WEBSITE_RUN_FROM_PACKAGE` set to a blob URL the app's identity can read), and scale-out can
   be more limited. `content_share_force_disabled` only changes anything for keys-on apps.
   Dedicated plans have no content share.
-- **Identity in every shape.** The default attaches both kinds with a module-created UAI
-  (system-assigned plus deploy-during-create is a bootstrap deadlock); bring your own of any
-  type; or none at all (keys-on apps).
-- **A deploy story that is honest about the plan.** Deployment differs by plan type, and this
-  bit us live so it is documented plainly:
-  - **Dedicated (B/S/P) and Elastic Premium** apps have a Kudu/SCM site, so
-    `az functionapp deployment source config-zip` AND the Terraform-native `zip_deploy_file`
-    both work (both verified live; `zip_deploy_file` on a B1 function app deployed and answered,
-    unlike the flex module where it is broken). The staged CI proves the config-zip path end to
-    end on the complete example's B1 app: apply, push the vendored package with a fresh login,
-    curl the endpoint as the real gate, destroy.
+- **Identity.** `identity` is the app's own identity: unset means SystemAssigned,
+  `{ type = "None" }` means none, and `UserAssigned` or `"SystemAssigned, UserAssigned"` take
+  `identity_ids`. The module also creates a user-assigned identity per app
+  (`create_user_assigned_identity`, default `true`), adds it to the app's identities, grants it
+  the storage role set before the app exists and points the host storage settings at it (a
+  system-assigned identity cannot hold a role before the app exists). With
+  `create_user_assigned_identity = false` the owner of the app's identity grants the roles and
+  sets the host storage settings, and a check says so. An app with no identity at all (keys-on
+  storage or the Key Vault shape) sets `identity = { type = "None" }` and
+  `create_user_assigned_identity = false`. The created storage account has a system-assigned
+  identity of its own unless `storage_account_identity` says otherwise.
+- **Deployment depends on the plan.**
+  - **Dedicated (B/S/P) and Elastic Premium** apps have a Kudu (SCM) site, so
+    `az functionapp deployment source config-zip` and `zip_deploy_file` both deploy a zipped
+    app. The repo's CI runs the config-zip path on the complete example's B1 app: apply, push the
+    vendored package, check the endpoint, destroy.
   - **Linux Consumption (Y1)** apps have no Kudu/SCM site. Microsoft's ZIP deploy on Linux
     Consumption stores the package as a blob and points `WEBSITE_RUN_FROM_PACKAGE` at it, and
     `az functionapp deployment source config-zip` does that upload with the key-based
@@ -114,6 +119,42 @@ has an explicit override.
   docker), auth_settings and auth_settings_v2 in full, backup, connection strings, sticky
   settings, storage mounts, IP restrictions with headers, and VNet integration
   (`virtual_network_subnet_id`, `vnet_route_all_enabled`, storage network rules).
+
+## Upgrading from 5.1.x to 5.2.0
+
+**System-assigned identities by default.** `identity` now follows the libre-devops standard: unset
+means SystemAssigned. Two resources gain a system-assigned identity in place on the next apply:
+
+- An app with `create_user_assigned_identity = false` and no `identity` had no identity. To keep it
+  without one, add this line to the app:
+
+  ```hcl
+  identity = { type = "None" }
+  ```
+
+- The storage account the module creates (`create_storage_account`, the default) had no identity.
+  To keep it without one, add this line to the app:
+
+  ```hcl
+  storage_account_identity = { type = "None" }
+  ```
+
+An app on the defaults (the module-created user-assigned identity, attached as
+`"SystemAssigned, UserAssigned"`) plans as it did on 5.1.x, apart from its storage account's new
+identity, and so does an app that sets `identity` with `create_user_assigned_identity = false`.
+
+`identity` no longer needs `create_user_assigned_identity = false`: the module-created identity is
+added to what `identity` gives, and still holds the storage roles and the host storage settings.
+`identity = { type = "None" }` with the default `create_user_assigned_identity = true` leaves the
+app with the module-created identity only. Keyless storage with
+`create_user_assigned_identity = false` now passes the plan when `identity` is unset (the app
+authenticates with its system-assigned identity, whose roles you grant); a check warns about it as
+it does for any identity the module grants nothing to. The plan also checks `identity` and
+`storage_account_identity`: `type` must be `None`, `SystemAssigned`, `UserAssigned` or
+`"SystemAssigned, UserAssigned"`, `identity_ids` is required for a `UserAssigned` type and not
+allowed for the others, and `storage_account_identity` needs `create_storage_account = true`.
+
+The new `storage_account_identity_principal_ids` output gives the created accounts' principal ids.
 
 ## Upgrading from 5.0.0 to 5.1.0
 
