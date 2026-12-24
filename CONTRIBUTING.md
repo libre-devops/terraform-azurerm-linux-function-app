@@ -43,6 +43,15 @@ Where a finding is out of the module's scope, point the justification at the Lib
 does address it (for example the private-endpoint module). Both the file and the table are reviewed
 in the pull request.
 
+## Terraform policies
+
+`policies/` holds Terraform policies for the resources this repository manages, and `tests/` their tests
+(`*.policytest.hcl`). When a change adds or alters a secure default, change its policy and tests with it,
+then run `just policy`, which needs
+[tfpolicy](https://developer.hashicorp.com/terraform/policy/install). Every policy only warns
+(`enforcement_level = "advisory"`), asks for one thing, and has a test that fails without it: see the
+[Terraform policy standards](https://libredevops.org/docs/documents/terraform-policy-standards).
+
 ## Sorting and docs style
 
 Resources live in `main.tf`. Keep `variables.tf` and `outputs.tf` declarations sorted alphabetically

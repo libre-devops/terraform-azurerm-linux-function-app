@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   validate:
-    name: Validate (analyzer, fmt, validate, test, tflint, trivy)
+    name: Validate (analyzer, fmt, validate, test, policy, tflint, trivy)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,6 +50,11 @@ jobs:
             terraform -chdir="${d}" validate
           done
           terraform test
+
+      # Format, the Libre DevOps standard, provider schemas, and tests that have to prove every policy.
+      # No plan is judged here: that takes HCP Terraform, with policies/ in a policy set.
+      - name: Terraform policies
+        uses: libre-devops/terraform-azure/policy@ff5486222197655c028c9398ac763d4ae592d8ca # v1.1.0
 
       - name: Setup TFLint
         uses: terraform-linters/setup-tflint@b480b8fcdaa6f2c577f8e4fa799e89e756bb7c93 # v6.2.2
@@ -110,7 +115,7 @@ jobs:
           persist-credentials: false
 
       - name: Plan and apply the example stacks
-        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
+        uses: libre-devops/terraform-azure@ff5486222197655c028c9398ac763d4ae592d8ca # v1.1.0
         with:
           terraform-code-location: examples
           terraform-stack-to-run-json: '["minimal","complete"]'
@@ -207,7 +212,7 @@ jobs:
           persist-credentials: false
 
       - name: Plan-destroy and destroy the example stacks
-        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
+        uses: libre-devops/terraform-azure@ff5486222197655c028c9398ac763d4ae592d8ca # v1.1.0
         with:
           terraform-code-location: examples
           terraform-stack-to-run-json: '["minimal","complete"]'

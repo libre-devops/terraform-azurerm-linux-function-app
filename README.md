@@ -214,6 +214,27 @@ do.
 Slots are a deliberate non-goal for now (`azurerm_linux_function_app_slot` is its own resource
 and can compose with this module's outputs).
 
+## Terraform policy
+
+[`policies`](./policies) holds [Terraform policies](https://developer.hashicorp.com/terraform/policy) for
+the resources this module manages. In an HCP Terraform or Terraform Enterprise policy set they check
+every plan, whichever module or resource block a resource comes from.
+
+| Policy | Resource | What it asks for |
+|--------|----------|------------------|
+| `https_only` | `azurerm_linux_function_app` | Set `https_only` to true, so that plain HTTP requests are redirected to HTTPS. |
+| `minimum_tls_1_2` | `azurerm_linux_function_app` | Set `minimum_tls_version` in `site_config` to 1.2 or 1.3, so that nobody can connect with TLS 1.0 or 1.1, which are no longer considered secure. |
+| `ftp_basic_auth_off` | `azurerm_linux_function_app` | Set `ftp_publish_basic_authentication_enabled` to false, so that nobody can sign in over FTP with the publishing user name and password. |
+| `webdeploy_basic_auth_off` | `azurerm_linux_function_app` | Set `webdeploy_publish_basic_authentication_enabled` to false, so that a deployment signs in with Microsoft Entra ID and not with the publishing password. Ignore this if the app uses `zip_deploy_file`, which needs that password. |
+| `keyless_host_storage` | `azurerm_linux_function_app` | Set `storage_uses_managed_identity` to true (`storage_shared_access_key_enabled` = false in the Libre DevOps module), so that the app reaches its host storage with an identity and not with an account key. Ignore this if the app uses a key on purpose, such as a connection string kept in Key Vault (`storage_key_vault_secret_id`) or an Azure Files content share, which takes no identity. |
+
+They warn and never stop a run, and the module works the same without them. To use them, copy the
+folder at a release tag into the repository behind your policy set, and raise `enforcement_level` on
+the ones that should stop a run. They need Terraform 1.17 or later. `just policy` checks them with
+[`tfpolicy`](https://developer.hashicorp.com/terraform/policy/install), and the
+[Terraform policy standards](https://libredevops.org/docs/documents/terraform-policy-standards) say how
+they are written.
+
 ## Security scan exceptions
 
 This module is scanned with [Trivy](https://github.com/aquasecurity/trivy); HIGH and CRITICAL
